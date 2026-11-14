@@ -740,7 +740,8 @@ async def evaluate(
         f"Start by reading the module."
     )
 
-    result = await Runner.run(agent, prompt)
+    # Bounded execution: if Azure/OpenAI hangs, raise timeout after 240 seconds
+    result = await asyncio.wait_for(Runner.run(agent, prompt), timeout=240.0)
     return referee(result.final_output, submission, module, rubric, previous_ratings)
 
 

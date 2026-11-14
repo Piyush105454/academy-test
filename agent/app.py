@@ -2,6 +2,7 @@ import os
 import tempfile
 import asyncio
 import io
+import threading
 import concurrent.futures
 import gdown
 from flask import Flask, request, jsonify
@@ -19,55 +20,68 @@ from grading_agent.rubric import Rubric
 app = Flask(__name__)
 CORS(app)
 
-# -- Persistent thread-pool executor ------------------------------------------
-# anyio (used by httpcore2 / openai SDK) calls loop.run_in_executor(None, ...)
-# for every DNS lookup (getaddrinfo). If we create a per-request executor
-# and shut it down in the finally block, those in-flight DNS calls crash with
-# "cannot schedule new futures after shutdown".
-#
-# Fix: one executor that lives for the entire worker-process lifetime.
-# We never call .shutdown() on it. Since Gunicorn uses --max-requests 1,
-# the whole worker process exits after one request anyway, so no leak.
-_WORKER_EXECUTOR = concurrent.futures.ThreadPoolExecutor(
-    max_workers=8, thread_name_prefix="grading"
-)
+# In-flight task deduplication guard
+_IN_PROGRESS_TASKS = set()
+_IN_PROGRESS_LOCK = threading.Lock()
 
 
-def run_async_safe(coro):
+def run_async_safe(coro, timeout=300):
     """
-    Run an async coroutine in a fresh event loop backed by _WORKER_EXECUTOR.
-
-    Key rules:
-    - Set the persistent executor as the loop default BEFORE any I/O starts
-      so anyio DNS helpers always find a live executor.
-    - Clear loop._default_executor = None BEFORE loop.close() so that
-      close() does NOT call executor.shutdown() - keeping it alive.
-    - Cancel stray tasks politely before closing.
+    Run an async coroutine safely in an isolated worker thread with its own event loop.
+    
+    Guarantees:
+    - Truly isolated per-request event loop (no cross-request loop collisions).
+    - Dedicated ThreadPoolExecutor per invocation, preventing 'cannot schedule new
+      futures after shutdown' errors when concurrent requests finish at different times.
+    - Explicit timeout (default 300s) to prevent stalled workers.
     """
-    loop = asyncio.new_event_loop()
-    loop.set_default_executor(_WORKER_EXECUTOR)
-    asyncio.set_event_loop(loop)
-    try:
-        return loop.run_until_complete(coro)
-    finally:
-        # Cancel any lingering tasks (SDK background work)
+    result_box = []
+    error_box = []
+
+    def _worker():
+        loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(loop)
+        # Dedicated executor isolated to this single request thread
+        executor = concurrent.futures.ThreadPoolExecutor(
+            max_workers=4, thread_name_prefix=f"grading_t{threading.get_ident()}"
+        )
+        loop.set_default_executor(executor)
         try:
-            pending = asyncio.all_tasks(loop)
-            if pending:
+            res = loop.run_until_complete(asyncio.wait_for(coro, timeout=timeout))
+            result_box.append(res)
+        except Exception as e:
+            error_box.append(e)
+        finally:
+            try:
+                pending = asyncio.all_tasks(loop)
                 for t in pending:
                     t.cancel()
-                loop.run_until_complete(
-                    asyncio.gather(*pending, return_exceptions=True)
-                )
-        except Exception:
-            pass
-        # Detach executor so loop.close() does NOT shut it down
-        loop._default_executor = None
-        try:
-            loop.close()
-        except Exception:
-            pass
-        asyncio.set_event_loop(None)
+                if pending:
+                    loop.run_until_complete(asyncio.gather(*pending, return_exceptions=True))
+            except Exception:
+                pass
+            try:
+                loop._default_executor = None
+                executor.shutdown(wait=False, cancel_futures=True)
+            except Exception:
+                pass
+            try:
+                loop.close()
+            except Exception:
+                pass
+            asyncio.set_event_loop(None)
+
+    thread = threading.Thread(target=_worker, name=f"grading_async_runner_{threading.get_ident()}")
+    thread.start()
+    thread.join(timeout=timeout + 15)
+
+    if thread.is_alive():
+        raise TimeoutError(f"Grading execution timed out after {timeout} seconds")
+    if error_box:
+        raise error_box[0]
+    if result_box:
+        return result_box[0]
+    raise RuntimeError("Async execution completed without returning a result or error")
 
 
 # Initialize Supabase
@@ -307,6 +321,33 @@ def grade_submission():
             "error": f"No valid Google Drive URL found in submission_link: {raw_submission_link}"
         }), 400
 
+    # 1. Deduplication guard: reject identical concurrent requests
+    with _IN_PROGRESS_LOCK:
+        if submission_id in _IN_PROGRESS_TASKS:
+            print(f"Skipping duplicate concurrent request for submission {submission_id}")
+            return jsonify({
+                "message": f"Evaluation already in progress for submission {submission_id}",
+                "status": "processing"
+            }), 200
+        _IN_PROGRESS_TASKS.add(submission_id)
+
+    # 2. Database guard: skip if already evaluated with scores
+    if supabase:
+        try:
+            existing = supabase.table('student_task_feedback').select('status, ai_overall_rating').eq('id', submission_id).maybe_single().execute()
+            if existing and existing.data:
+                if existing.data.get('status') == 'ai_evaluated' and existing.data.get('ai_overall_rating') is not None:
+                    print(f"Submission {submission_id} is already evaluated (rating={existing.data.get('ai_overall_rating')}). Skipping.")
+                    with _IN_PROGRESS_LOCK:
+                        _IN_PROGRESS_TASKS.discard(submission_id)
+                    return jsonify({
+                        "message": "Submission already evaluated",
+                        "status": "ai_evaluated",
+                        "ai_overall_rating": existing.data.get('ai_overall_rating')
+                    }), 200
+        except Exception as pre_err:
+            print(f"Supabase pre-check warning: {pre_err}")
+
     try:
         with tempfile.TemporaryDirectory() as temp_dir:
             note_path = None
@@ -415,6 +456,9 @@ def grade_submission():
         import traceback
         traceback.print_exc()
         return jsonify({"error": str(e)}), 500
+    finally:
+        with _IN_PROGRESS_LOCK:
+            _IN_PROGRESS_TASKS.discard(submission_id)
 
 
 if __name__ == '__main__':

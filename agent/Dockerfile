@@ -27,6 +27,6 @@ ENV FLASK_APP=app.py
 ENV PORT=5000
 
 # Run the app using gunicorn for production reliability
-# We set a high timeout (120s) because calling OpenAI Vision can take time
-# We set max-requests 1 to prevent asyncio event loop caching bugs across requests
-CMD ["gunicorn", "--bind", "0.0.0.0:5000", "--workers", "1", "--threads", "4", "--timeout", "120", "--max-requests", "1", "app:app"]
+# We set timeout to 300s to support large video downloads & model inference
+# We avoid max-requests 1 to prevent killing worker while other threads are grading
+CMD ["gunicorn", "--bind", "0.0.0.0:5000", "--workers", "1", "--threads", "4", "--timeout", "300", "--max-requests", "100", "--max-requests-jitter", "20", "app:app"]
