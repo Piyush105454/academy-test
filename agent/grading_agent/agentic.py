@@ -802,38 +802,68 @@ def _extract_frames(video_path: str, at_seconds, out_dir: str) -> list[str]:
 
 
 def _pdf_to_images(pdf_path: str) -> list[str]:
-    """Convert PDF pages to JPEG image files using PyMuPDF (fitz).
+    """Extract notebook images or pages from a student PDF.
     
-    Returns paths to the generated images. If fitz is not installed or fails,
-    returns an empty list so the caller can fall back to text extraction.
-    Students often upload handwritten note scans as PDFs — this ensures the
-    vision model can actually read the content.
+    Supports:
+    1. pypdf (pure Python, zero C dependencies, extracts embedded images natively).
+    2. PyMuPDF (fitz) fallback if installed.
     """
+    import tempfile
+    out_dir = tempfile.mkdtemp(prefix="pdf_pages_")
+    paths = []
+
+    # 1. Try pypdf (pure Python, extracts student notebook camera photo from PDF)
     try:
-        import fitz  # PyMuPDF
-        import tempfile
-        out_dir = tempfile.mkdtemp(prefix="pdf_pages_")
+        import pypdf
+        reader = pypdf.PdfReader(pdf_path)
+        for i, page in enumerate(reader.pages[:6]):  # max 6 pages
+            if page.images:
+                for j, img in enumerate(page.images):
+                    img_ext = os.path.splitext(img.name)[1] if "." in img.name else ".jpg"
+                    out_path = os.path.join(out_dir, f"page_{i}_img_{j}{img_ext}")
+                    with open(out_path, "wb") as f:
+                        f.write(img.data)
+                    paths.append(out_path)
+        if paths:
+            print(f"pypdf extracted {len(paths)} images from PDF for vision model")
+            return paths
+    except Exception as e:
+        print(f"pypdf extraction warning ({e}), trying fitz fallback...")
+
+    # 2. Try PyMuPDF (fitz) if installed
+    try:
+        import fitz
         doc = fitz.open(pdf_path)
-        paths = []
-        for i, page in enumerate(doc[:6]):  # max 6 pages
-            mat = fitz.Matrix(2.0, 2.0)  # 2x zoom for clarity
+        for i, page in enumerate(doc[:6]):
+            mat = fitz.Matrix(2.0, 2.0)
             pix = page.get_pixmap(matrix=mat)
             out_path = os.path.join(out_dir, f"page_{i}.jpg")
             pix.save(out_path)
             paths.append(out_path)
         doc.close()
-        print(f"PDF converted to {len(paths)} images for vision model")
-        return paths
+        if paths:
+            print(f"PyMuPDF converted {len(paths)} images for vision model")
+            return paths
     except Exception as e:
-        print(f"PDF-to-image conversion failed ({e}), will try text extraction")
-        return []
+        print(f"PyMuPDF conversion error ({e})")
+
+    return paths
 
 
 def _pdf_to_text(pdf_path: str) -> str:
     """Extract text from PDF as fallback when image conversion fails.
     
-    Works for digitally typed PDFs. For scanned/handwritten PDFs, returns empty.
+    Works for digitally typed PDFs.
     """
+    try:
+        import pypdf
+        reader = pypdf.PdfReader(pdf_path)
+        text = "\n".join(page.extract_text() or "" for page in reader.pages)
+        if text.strip():
+            return text.strip()
+    except Exception:
+        pass
+
     try:
         import fitz
         doc = fitz.open(pdf_path)

@@ -21,7 +21,7 @@ flask
 flask-cors
 supabase
 gdown
-pymupdf          # PDF-to-image conversion for student handwritten note PDFs
+pypdf>=5.0       # Pure-Python PDF extraction for student note PDFs (zero C/C++ dependencies)
 
 gunicorn
 google-api-python-client
