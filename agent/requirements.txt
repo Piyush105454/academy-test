@@ -24,7 +24,9 @@ gdown
 pypdf>=5.0       # Pure-Python PDF extraction for student note PDFs (zero C/C++ dependencies)
 
 gunicorn
+requests
 google-api-python-client
 
 google-auth
+
 

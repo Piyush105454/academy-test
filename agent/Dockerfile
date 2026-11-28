@@ -8,13 +8,16 @@ WORKDIR /app
 # ffmpeg is required by the grading agent for audio/video processing
 RUN apt-get update && apt-get install -y \
     ffmpeg \
+    gcc \
+    python3-dev \
     && rm -rf /var/lib/apt/lists/*
 
 # Copy the requirements file first to leverage Docker cache
 COPY requirements.txt .
 
-# Install Python dependencies
-RUN pip install --no-cache-dir -r requirements.txt
+# Install Python dependencies (upgrade pip and build tools first, with retries and timeout)
+RUN pip install --no-cache-dir --upgrade pip setuptools wheel && \
+    pip install --no-cache-dir --prefer-binary --default-timeout=120 --retries=5 -r requirements.txt
 
 # Copy the rest of the application code into the container
 COPY . .
