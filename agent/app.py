@@ -85,12 +85,30 @@ def run_async_safe(coro, timeout=300):
 
 
 # Initialize Supabase
-SUPABASE_URL = os.environ.get("SUPABASE_URL", "")
-SUPABASE_KEY = os.environ.get("SUPABASE_SERVICE_ROLE_KEY", "")
+raw_supabase_url = os.environ.get("SUPABASE_URL", "").strip()
+SUPABASE_KEY = os.environ.get("SUPABASE_SERVICE_ROLE_KEY", "").strip()
+
+SUPABASE_URL = raw_supabase_url
+if raw_supabase_url:
+    # Auto-heal: If user provided a postgres:// URI by mistake, extract project ref
+    if raw_supabase_url.startswith(("postgres://", "postgresql://")):
+        import re
+        match = re.search(r'postgres\.([a-zA-Z0-9_-]+)', raw_supabase_url)
+        if match:
+            project_ref = match.group(1)
+            SUPABASE_URL = f"https://{project_ref}.supabase.co"
+            print(f"Auto-corrected PostgreSQL URI to Supabase REST URL: {SUPABASE_URL}")
+    elif not raw_supabase_url.startswith(("http://", "https://")):
+        SUPABASE_URL = f"https://{raw_supabase_url}"
+
+supabase = None
 if SUPABASE_URL and SUPABASE_KEY:
-    supabase: Client = create_client(SUPABASE_URL, SUPABASE_KEY)
-else:
-    supabase = None
+    try:
+        supabase: Client = create_client(SUPABASE_URL, SUPABASE_KEY)
+        print(f"Supabase client initialized successfully ({SUPABASE_URL})")
+    except Exception as e:
+        print(f"Warning: Failed to initialize Supabase client ({e}). Check SUPABASE_URL format.")
+        supabase = None
 
 
 def extract_file_id(url: str) -> str:
