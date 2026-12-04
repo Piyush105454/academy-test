@@ -1,5 +1,8 @@
-# Use an official Python runtime as a parent image
-FROM python:3.11-slim
+# Use stable Debian Bookworm Python 3.11 runtime (avoids Trixie OpenSSL 3.5 SSL EOF issues)
+FROM python:3.11-slim-bookworm
+
+# Copy uv binary for fast, rustls-based package installation
+COPY --from=ghcr.io/astral-sh/uv:latest /uv /bin/uv
 
 # Set the working directory in the container
 WORKDIR /app
@@ -18,8 +21,9 @@ COPY requirements.txt .
 # Prefer IPv4 over IPv6 in glibc getaddrinfo so pip doesn't hang on unrouted IPv6 in Docker
 RUN echo "precedence ::ffff:0:0/96  100" >> /etc/gai.conf
 
-# Install Python dependencies (pip 24.0 is already in python:3.11-slim; avoid extra upgrade step with 15s timeout)
-RUN pip install --no-cache-dir --prefer-binary --default-timeout=60 --retries=3 -r requirements.txt
+# Install Python dependencies using uv (fast rustls HTTP client), fallback to pip if needed
+RUN uv pip install --system --no-cache -r requirements.txt || \
+    pip install --no-cache-dir --prefer-binary --default-timeout=60 --retries=3 -r requirements.txt
 
 # Copy the rest of the application code into the container
 COPY . .
