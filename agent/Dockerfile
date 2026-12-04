@@ -15,9 +15,12 @@ RUN apt-get update && apt-get install -y \
 # Copy the requirements file first to leverage Docker cache
 COPY requirements.txt .
 
+# Prefer IPv4 over IPv6 in glibc getaddrinfo so pip doesn't hang on unrouted IPv6 in Docker
+RUN echo "precedence ::ffff:0:0/96  100" >> /etc/gai.conf
+
 # Install Python dependencies (upgrade pip and build tools first, with retries and timeout)
 RUN pip install --no-cache-dir --upgrade pip setuptools wheel && \
-    pip install --no-cache-dir --prefer-binary --default-timeout=120 --retries=5 -r requirements.txt
+    pip install --no-cache-dir --prefer-binary --default-timeout=60 --retries=3 -r requirements.txt
 
 # Copy the rest of the application code into the container
 COPY . .
