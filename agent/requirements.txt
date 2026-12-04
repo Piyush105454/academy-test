@@ -21,7 +21,8 @@ flask
 flask-cors
 supabase
 gdown
-pypdf>=5.0       # Pure-Python PDF extraction for student note PDFs (zero C/C++ dependencies)
+pypdf[image]>=5.0 # Pure-Python PDF extraction for student note PDFs
+pillow           # Required by pypdf for extracting embedded images from PDFs
 
 gunicorn
 requests
