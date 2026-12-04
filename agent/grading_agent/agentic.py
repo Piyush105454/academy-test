@@ -208,6 +208,11 @@ transcript, set that parameter's score to null and say why. A student must never
 a low mark because of how the camera was held or because we could not hear them. An
 abstention is a good answer; an invented number is not.
 
+If ONE artifact (for example, the handwritten note) could not be read or returned 0
+images, DO NOT stop or refuse to grade the other artifact. Still transcribe and grade
+the video fully on its own merits, and simply mention in the feedback that the note
+could not be read.
+
 An accent is never an error. Indian and regional accents are not marked down. Judge
 whether the student was understandable, not whether they sound like a particular speaker.
 
